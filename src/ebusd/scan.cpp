@@ -1,6 +1,6 @@
 /*
  * ebusd - daemon for communication with eBUS heating systems.
- * Copyright (C) 2014-2024 John Baier <ebusd@ebusd.eu>
+ * Copyright (C) 2014-2026 John Baier <ebusd@ebusd.eu>
  *
  * This program is free software: you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -82,6 +82,13 @@ result_t ScanHelper::collectConfigFiles(const string& relPath, const string& pre
       if (!m_configHttpClient->get(uri, "", &names)) {
         return RESULT_ERR_NOTFOUND;
       }
+    } else if (!json && names[0] == '<') {  // html
+      uri = m_configUriPrefix + relPathWithSlash + "index.json";
+      json = true;
+      logDebug(lf_main, "trying index.json");
+      if (!m_configHttpClient->get(uri, "", &names, nullptr, nullptr, &json)) {
+        return RESULT_ERR_NOTFOUND;
+      }
     }
     istringstream stream(names);
     string name;
@@ -92,6 +99,13 @@ result_t ScanHelper::collectConfigFiles(const string& relPath, const string& pre
       if (name == "_templates"+extension) {
         if (hasTemplates) {
           *hasTemplates = true;
+        }
+        continue;
+      }
+      if (name.back() == '/') {
+        // directory
+        if (dirs != nullptr) {
+          dirs->push_back(relPathWithSlash + name.substr(0, name.length() - 1));
         }
         continue;
       }
@@ -467,7 +481,7 @@ result_t ScanHelper::loadScanConfigFile(symbol_t address, string* relativeFile) 
       }
       match += remain.length();
     }
-    if (match >= bestMatch) {
+    if (match > bestMatch || (match == bestMatch && name.length() > best.length())) {
       bestMatch = match;
       best = name;
       bestDefaults = defaults;

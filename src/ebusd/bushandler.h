@@ -1,6 +1,6 @@
 /*
  * ebusd - daemon for communication with eBUS heating systems.
- * Copyright (C) 2014-2024 John Baier <ebusd@ebusd.eu>
+ * Copyright (C) 2014-2026 John Baier <ebusd@ebusd.eu>
  *
  * This program is free software: you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -210,6 +210,12 @@ class GrabbedMessage {
    * @return the last @a MasterSymbolString.
    */
   MasterSymbolString& getLastMasterData() { return m_lastMaster; }
+
+  /**
+   * Get the last @a SlaveSymbolString.
+   * @return the last @a SlaveSymbolString.
+   */
+  SlaveSymbolString& getLastSlaveData() { return m_lastSlave; }
 
   /**
    * Dump the last received data and message count to the output.

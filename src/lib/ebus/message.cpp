@@ -1,6 +1,6 @@
 /*
  * ebusd - daemon for communication with eBUS heating systems.
- * Copyright (C) 2014-2024 John Baier <ebusd@ebusd.eu>
+ * Copyright (C) 2014-2026 John Baier <ebusd@ebusd.eu>
  *
  * This program is free software: you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -70,11 +70,11 @@ using std::endl;
 #define POLL_PRIORITY_CONDITION 5
 
 /** the field name constant for the message level. */
-static const char* FIELNAME_LEVEL = "level";
+static const char* FIELDNAME_LEVEL = "level";
 
 /** the known full length field names. */
 static const char* knownFieldNamesFull[] = {
-    "type", "circuit", FIELNAME_LEVEL, "name", "comment", "qq", "zz", "pbsb", "id", "fields",
+    "type", "circuit", FIELDNAME_LEVEL, "name", "comment", "qq", "zz", "pbsb", "id", "fields",
 };
 
 /** the known full length field names. */
@@ -111,7 +111,7 @@ Message::Message(const string& filename, const string& circuit, const string& le
       m_pollPriority(pollPriority),
       m_usedByCondition(false), m_isScanMessage(false), m_condition(condition), m_availableSinceTime(0),
       m_dataHandlerState(0), m_lastUpdateTime(0), m_lastChangeTime(0), m_pollOrder(0), m_lastPollTime(0) {
-  if (circuit == "scan") {
+  if (strcasecmp(circuit.c_str(), "scan") == 0) {
     setScanMessage();
     m_pollPriority = 0;
   }
@@ -180,7 +180,7 @@ uint64_t Message::createKey(const vector<symbol_t>& id, bool isWrite, bool isPas
   int exp = 5;
   for (const auto it : id) {
     key ^= (uint64_t)it << (8 * exp--);
-    if (exp == 0) {
+    if (exp < 0) {
       exp = 3;
     }
   }
@@ -200,13 +200,13 @@ uint64_t Message::createKey(const MasterSymbolString& master, size_t maxIdLength
   }
   uint64_t key = (uint64_t)idLength << (8 * 7 + 5);
   key |= (uint64_t)getMasterNumber(master[0]) << (8 * 7);  // QQ address for passive message
-  key |= (uint64_t)(anyDestination ? SYN : master[1]) << (8 * 6);  // ZZ address
+  key |= (uint64_t)(anyDestination ? (symbol_t)SYN : master[1]) << (8 * 6);  // ZZ address
   key |= (uint64_t)master[2] << (8 * 5);  // PB
   key |= (uint64_t)master[3] << (8 * 4);  // SB
   int exp = 3;
   for (size_t i = 0; i < idLength; i++) {
     key ^= (uint64_t)master.dataAt(i) << (8 * exp--);
-    if (exp == 0) {
+    if (exp < 0) {
       exp = 3;
     }
   }
@@ -301,10 +301,18 @@ result_t Message::create(const string& filename, const DataFieldTemplates* templ
     *errorDescription = "circuit";
     return RESULT_ERR_MISSING_ARG;  // empty circuit
   }
+  if (!DataField::checkIdentifier(circuit, true)) {
+    *errorDescription = "circuit name "+circuit;
+    return RESULT_ERR_INVALID_ARG;  // invalid circuit name
+  }
   string name = getDefault(pluck("name", row), defaults, "name", true, true);  // name
   if (name.empty()) {
     *errorDescription = "name";
     return RESULT_ERR_MISSING_ARG;  // empty name
+  }
+  if (!DataField::checkIdentifier(name)) {
+    *errorDescription = "name "+name;
+    return RESULT_ERR_INVALID_ARG;  // invalid message name
   }
   string comment = getDefault(pluck("comment", row), defaults, "comment", true);  // [comment]
   if (!comment.empty()) {
@@ -769,36 +777,25 @@ result_t Message::storeLastData(size_t index, const SlaveSymbolString& data) {
   return RESULT_OK;
 }
 
-result_t Message::decodeLastData(bool master, bool leadingSeparator, const char* fieldName,
-    ssize_t fieldIndex, OutputFormat outputFormat, ostream* output) const {
-  result_t result;
-  if (master) {
+result_t Message::decodeLastData(PartType part, bool leadingSeparator, const char* fieldName,
+    ssize_t fieldIndex, const OutputFormat outputFormat, ostream* output) const {
+  if ((outputFormat & OF_RAWDATA) && !(outputFormat & OF_JSON)) {
+    *output << "[" << m_lastMasterData.getStr(2, 0, false)
+            << "/" << m_lastSlaveData.getStr(0, 0, false)
+            << "] ";
+  }
+  ostream::pos_type startPos = output->tellp();
+  result_t result = RESULT_EMPTY;
+  bool skipSlaveData = part == pt_masterData;
+  if (part == pt_any || skipSlaveData) {
     result = m_data->read(m_lastMasterData, getIdLength(), leadingSeparator, fieldName, fieldIndex,
         outputFormat, -1, output);
-  } else {
-    result = m_data->read(m_lastSlaveData, 0, leadingSeparator, fieldName, fieldIndex,
-        outputFormat, -1, output);
-  }
-  if (result < RESULT_OK) {
-    return result;
-  }
-  if (result == RESULT_EMPTY && (fieldName != nullptr || fieldIndex >= 0)) {
-    return RESULT_ERR_NOTFOUND;
-  }
-  return result;
-}
-
-result_t Message::decodeLastData(bool leadingSeparator, const char* fieldName,
-    ssize_t fieldIndex, const OutputFormat outputFormat, ostream* output) const {
-  ostream::pos_type startPos = output->tellp();
-  result_t result = m_data->read(m_lastMasterData, getIdLength(), leadingSeparator, fieldName, fieldIndex,
-      outputFormat, -1, output);
-  if (result < RESULT_OK) {
-    return result;
+    if (result < RESULT_OK) {
+      return result;
+    }
   }
   bool empty = result == RESULT_EMPTY;
-  bool skipSlaveData = false;
-  if (fieldIndex >= 0) {
+  if (!skipSlaveData && fieldIndex >= 0) {
     fieldIndex -= m_data->getCount(pt_masterData, fieldName);
     if (fieldIndex < 0) {
       skipSlaveData = true;
@@ -867,7 +864,7 @@ void Message::dump(const vector<string>* fieldNames, bool withConditions, Output
   bool first = true;
   if (fieldNames == nullptr) {
     for (const auto& fieldName : knownFieldNamesFull) {
-      if (fieldName == FIELNAME_LEVEL) {
+      if (fieldName == FIELDNAME_LEVEL) {
         continue;  // access level not included in default dump format
       }
       if (first) {
@@ -944,6 +941,9 @@ void Message::dumpField(const string& fieldName, bool withConditions, OutputForm
     for (auto it = m_id.begin()+2; it < m_id.end(); it++) {
       *output << hex << setw(2) << setfill('0') << static_cast<unsigned>(*it);
     }
+    if (outputFormat & OF_ALL_ATTRS) {
+      *output << "=" << hex << setw(0) << setfill('0') << static_cast<uint64_t>(m_key);
+    }
     return;
   }
   if (fieldName == "fields") {
@@ -953,8 +953,9 @@ void Message::dumpField(const string& fieldName, bool withConditions, OutputForm
   dumpAttribute(false, outputFormat, fieldName, output);
 }
 
-void Message::decodeJson(bool leadingSeparator, bool appendDirectionCondition, bool withData, bool addRaw,
-                         OutputFormat outputFormat, ostringstream* output) const {
+void Message::decodeJson(bool leadingSeparator, bool appendDirectionCondition, bool withData,
+                         OutputFormat outputFormat, ostringstream* output,
+                         AddAttributes* addAttrs) const {
   outputFormat |= OF_JSON;
   if (leadingSeparator) {
     *output << ",\n";
@@ -986,6 +987,9 @@ void Message::decodeJson(bool leadingSeparator, bool appendDirectionCondition, b
       *output << ",\n    \"condition\": ";
       m_condition->dumpJson(output);
     }
+    if (addAttrs) {
+      addAttrs->addAttrsTo(this, output);
+    }
   }
   if (withData) {
     *output << ",\n    \"lastup\": " << setw(0) << dec << getLastUpdateTime();
@@ -1003,14 +1007,14 @@ void Message::decodeJson(bool leadingSeparator, bool appendDirectionCondition, b
     }
     appendAttributes(outputFormat, output);
     if (hasData) {
-      if (addRaw) {
+      if (outputFormat & OF_RAWDATA) {
         m_lastMasterData.dumpJson(true, output);
         m_lastSlaveData.dumpJson(true, output);
         *output << dec;
       }
       size_t pos = (size_t)output->tellp();
       *output << ",\n    \"fields\": {";
-      result_t dret = decodeLastData(false, nullptr, -1, outputFormat, output);
+      result_t dret = decodeLastData(pt_any, false, nullptr, -1, outputFormat, output);
       if (dret == RESULT_OK) {
         *output << "\n    }";
       } else {
@@ -1411,8 +1415,10 @@ result_t splitValues(const string& valueList, vector<unsigned int>* valueRanges)
         valueRanges->push_back(0);
       }
       bool inclusive = str[1] == '=';
-      unsigned int val = parseInt(str.substr(inclusive?2:1).c_str(), 10, inclusive?0:1,
-          inclusive?UINT_MAX:(UINT_MAX-1), &result);
+      unsigned int val = parseInt(str.substr(inclusive?2:1).c_str(), 10,
+        inclusive || !upto ? 0 : 1,
+        inclusive || upto ? UINT_MAX : (UINT_MAX-1),
+        &result);
       if (result != RESULT_OK) {
         return result;
       }
@@ -1692,7 +1698,8 @@ void SimpleNumericCondition::dumpValuesJson(ostream* output) const {
 
 bool SimpleStringCondition::checkValue(const Message* message, const string& field) {
   ostringstream output;
-  result_t result = message->decodeLastData(false, field.length() == 0 ? nullptr : field.c_str(), -1, OF_NONE, &output);
+  result_t result = message->decodeLastData(pt_any, false, field.length() == 0 ? nullptr : field.c_str(), -1,
+      OF_NONE, &output);
   if (result == RESULT_OK) {
     string value = output.str();
     for (size_t i = 0; i < m_values.size(); i++) {
@@ -2483,67 +2490,72 @@ result_t MessageMap::resolveCondition(void (*readMessageFunc)(Message* message),
 
 result_t MessageMap::executeInstructions(void (*readMessageFunc)(Message* message), ostringstream* log) {
   result_t overallResult = RESULT_OK;
-  vector<string> remove;
-  for (auto& it : m_instructions) {
-    auto instructions = it.second;
-    bool removeSingletons = false;
-    vector<Instruction*> remain;
-    for (const auto instruction : instructions) {
-      if (!m_addAll && removeSingletons && instruction->isSingleton()) {
-        delete instruction;
-        continue;
-      }
-      Condition* condition = instruction->getCondition();
-      bool execute = m_addAll || condition == nullptr;
-      if (!execute) {
-        string errorDescription;
-        result_t result = resolveCondition(instruction->isSingleton()?readMessageFunc:nullptr, condition,
-            &errorDescription);
-        if (result != RESULT_OK) {
-          overallResult = result;
-          *log << "error resolving condition for \"";
-          instruction->getDestination(log);
-          *log << "\": " << getResultCode(result);
-          if (!errorDescription.empty()) {
-            *log << " " << errorDescription;
-          }
-        } else if (condition->isTrue()) {
-          execute = true;
-        }
-      }
-      if (execute) {
-        if (!m_addAll && instruction->isSingleton()) {
-          removeSingletons = true;
-        }
-        result_t result = instruction->execute(this, log);
-        if (result != RESULT_OK) {
-          overallResult = result;
-        }
-        delete instruction;
-      } else {
-        remain.push_back(instruction);
-      }
-    }
-    if (removeSingletons && !remain.empty()) {
-      instructions = remain;
-      remain.clear();
+  size_t maxRounds = 3, cntBefore, cntAfter;
+  do {
+    cntBefore = cntAfter = m_instructions.size();
+    vector<string> remove;
+    for (auto& it : m_instructions) {
+      auto instructions = it.second;
+      bool removeSingletons = false;
+      vector<Instruction*> remain;
       for (const auto instruction : instructions) {
-        if (!instruction->isSingleton()) {
-          remain.push_back(instruction);
+        if (!m_addAll && removeSingletons && instruction->isSingleton()) {
+          delete instruction;
           continue;
         }
-        delete instruction;
+        Condition* condition = instruction->getCondition();
+        bool execute = m_addAll || condition == nullptr;
+        if (!execute) {
+          string errorDescription;
+          result_t result = resolveCondition(instruction->isSingleton()?readMessageFunc:nullptr, condition,
+              &errorDescription);
+          if (result != RESULT_OK) {
+            overallResult = result;
+            *log << "error resolving condition for \"";
+            instruction->getDestination(log);
+            *log << "\": " << getResultCode(result);
+            if (!errorDescription.empty()) {
+              *log << " " << errorDescription;
+            }
+          } else if (condition->isTrue()) {
+            execute = true;
+          }
+        }
+        if (execute) {
+          if (!m_addAll && instruction->isSingleton()) {
+            removeSingletons = true;
+          }
+          result_t result = instruction->execute(this, log);
+          if (result != RESULT_OK) {
+            overallResult = result;
+          }
+          delete instruction;
+        } else {
+          remain.push_back(instruction);
+        }
+      }
+      if (removeSingletons && !remain.empty()) {
+        instructions = remain;
+        remain.clear();
+        for (const auto instruction : instructions) {
+          if (!instruction->isSingleton()) {
+            remain.push_back(instruction);
+            continue;
+          }
+          delete instruction;
+        }
+      }
+      if (remain.empty()) {
+        remove.push_back(it.first);
+      } else {
+        it.second = remain;
       }
     }
-    if (remain.empty()) {
-      remove.push_back(it.first);
-    } else {
-      it.second = remain;
+    cntAfter = m_instructions.size();
+    for (const auto& it : remove) {
+      m_instructions.erase(it);
     }
-  }
-  for (const auto& it : remove) {
-    m_instructions.erase(it);
-  }
+  } while (overallResult == RESULT_OK && cntAfter>cntBefore && --maxRounds>0);
   return overallResult;
 }
 
@@ -2712,13 +2724,12 @@ Message* MessageMap::find(const MasterSymbolString& master, bool anyDestination,
   if (anyDestination && master.size() >= 5 && master[4] == 0 && master[2] == 0x07 && master[3] == 0x04) {
     return m_scanMessage;
   }
-  uint64_t baseKey = Message::createKey(master,
-      anyDestination || master[1] != BROADCAST ? m_maxIdLength : m_maxBroadcastIdLength, anyDestination);
+  size_t maxIdLength = anyDestination || master[1] != BROADCAST ? m_maxIdLength : m_maxBroadcastIdLength;
+  uint64_t baseKey = Message::createKey(master, maxIdLength, anyDestination);
   if (baseKey == INVALID_KEY) {
     return nullptr;
   }
   bool isWriteDest = isMaster(master[1]) || master[1] == BROADCAST;
-  size_t maxIdLength = Message::getKeyLength(baseKey);
   for (size_t idLength = maxIdLength; true; idLength--) {
     uint64_t key = baseKey;
     if (idLength == maxIdLength) {
@@ -2728,7 +2739,7 @@ Message* MessageMap::find(const MasterSymbolString& master, bool anyDestination,
       int exp = 3;
       for (size_t i = 0; i < idLength; i++) {
         key ^= (uint64_t)master.dataAt(i) << (8 * exp--);
-        if (exp == 0) {
+        if (exp < 0) {
           exp = 3;
         }
       }
@@ -2900,13 +2911,17 @@ Message* MessageMap::getNextPoll() {
   return ret;
 }
 
-void MessageMap::dump(bool withConditions, OutputFormat outputFormat, ostream* output) const {
+void MessageMap::dump(bool withConditions, OutputFormat outputFormat, ostream* output, AddAttributes* addAttrs) const {
   bool first = true;
   bool isJson = (outputFormat & OF_JSON) != 0;
   if (isJson) {
     *output << (m_addAll ? "[" : "{");
   } else {
     Message::dumpHeader(nullptr, output);
+    if (m_addAll) {
+      *output << endl << "# max ID length: " << static_cast<unsigned>(m_maxIdLength)
+      << " (broadcast only: " << static_cast<unsigned>(m_maxBroadcastIdLength) << ")";
+    }
   }
   if (!(outputFormat & OF_SHORT)) {
     *output << endl;
@@ -2929,7 +2944,7 @@ void MessageMap::dump(bool withConditions, OutputFormat outputFormat, ostream* o
         }
         if (isJson) {
           ostringstream str;
-          message->decodeJson(false, false, false, false, outputFormat, &str);
+          message->decodeJson(false, false, false, outputFormat, &str, addAttrs);
           string add = str.str();
           size_t pos = add.find('{');
           *output << "   {\n    \"circuit\": \"" << message->getCircuit() << "\", " << add.substr(pos+1);
@@ -2950,7 +2965,7 @@ void MessageMap::dump(bool withConditions, OutputFormat outputFormat, ostream* o
       }
       if (isJson) {
         ostringstream str;
-        message->decodeJson(!wasFirst, true, false, false, outputFormat, &str);
+        message->decodeJson(!wasFirst, true, false, outputFormat, &str);
         *output << str.str();
       } else {
         message->dump(nullptr, withConditions, outputFormat, output);

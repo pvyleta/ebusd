@@ -1,6 +1,6 @@
 #!/bin/sh
 # ebusd - daemon for communication with eBUS heating systems.
-# Copyright (C) 2014-2024 John Baier <ebusd@ebusd.eu>
+# Copyright (C) 2014-2026 John Baier <ebusd@ebusd.eu>
 #
 # This program is free software: you can redistribute it and/or modify
 # it under the terms of the GNU General Public License as published by
@@ -77,7 +77,12 @@ if [ $? -eq 0 ]; then
 fi
 ldd $RELEASE/usr/bin/ebusd | grep -q libssl.so.3
 if [ $? -eq 0 ]; then
-  extralibs="$extralibs, libssl3 (>= 3.0.0), ca-certificates"
+  apt-cache show libssl3t64 >/dev/null 2>&1
+  if [ $? -eq 0 ]; then
+    extralibs="$extralibs, libssl3t64 (>= 3.0.0), ca-certificates"
+  else
+    extralibs="$extralibs, libssl3 (>= 3.0.0), ca-certificates"
+  fi
 else
   ldd $RELEASE/usr/bin/ebusd | grep -q libssl.so.1.1
   if [ $? -eq 0 ]; then
@@ -112,6 +117,8 @@ echo "*************"
 echo " pack"
 echo "*************"
 echo
+cp contrib/scripts/ebusctl $RELEASE/usr/bin/ || exit 1
+chmod a+x $RELEASE/usr/bin/ebusctl || exit 1
 mkdir -p $RELEASE/DEBIAN $RELEASE/etc/logrotate.d || exit 1
 cp contrib/etc/logrotate.d/ebusd $RELEASE/etc/logrotate.d/ || exit 1
 cp ChangeLog.md $RELEASE/DEBIAN/changelog || exit 1
@@ -124,7 +131,7 @@ Architecture: $ARCH
 Maintainer: John Baier <ebusd@ebusd.eu>
 Homepage: https://github.com/john30/ebusd
 Bugs: https://github.com/john30/ebusd/issues
-Depends: libstdc++6 (>= 4.8.1), libc6, libgcc1$extralibs
+Depends: netcat-openbsd, util-linux, bash, libstdc++6 (>= 4.8.1), libc6, libgcc1$extralibs
 Recommends: logrotate
 Description: eBUS daemon.
  ebusd is a daemon for handling communication with eBUS devices connected to a

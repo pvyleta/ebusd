@@ -1,6 +1,6 @@
 /*
  * ebusd - daemon for communication with eBUS heating systems.
- * Copyright (C) 2022-2024 John Baier <ebusd@ebusd.eu>
+ * Copyright (C) 2022-2026 John Baier <ebusd@ebusd.eu>
  *
  * This program is free software: you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -306,8 +306,12 @@ bool StringReplacer::checkMatchability() const {
   return true;
 }
 
-ssize_t StringReplacer::match(const string& str, string* circuit, string* name, string* field,
-  const string& separator) const {
+ssize_t StringReplacer::match(const string& strIn, string* circuit, string* name, string* field,
+  const string& separator, bool ignoreCase) const {
+  string str = strIn;
+  if (ignoreCase) {
+    FileReader::tolower(&str);
+  }
   size_t last = 0;
   size_t count = m_parts.size();
   size_t idx;
@@ -323,7 +327,11 @@ ssize_t StringReplacer::match(const string& str, string* circuit, string* name, 
     }
     string value;
     if (idx+1 < count) {
-      size_t pos = str.find(m_parts[idx+1].first, last);
+      string chk = m_parts[idx+1].first;
+      if (ignoreCase) {
+        FileReader::tolower(&chk);
+      }
+      size_t pos = str.find(chk, last);
       if (pos == string::npos) {
         // next part not found, consume the rest and mark incomplete
         value = str.substr(last);
@@ -373,16 +381,14 @@ void StringReplacers::parseLine(const string& line) {
   if (pos == string::npos || pos == 0) {
     return;
   }
-  bool emptyIfMissing = false;
-  string key;
-  if (line[pos-1] == '?') {
-    emptyIfMissing = true;
-    key = line.substr(0, pos-1);
-  } else {
-    key = line.substr(0, pos);
-  }
+  bool emptyIfMissing = line[pos-1] == '?';
+  bool append = !emptyIfMissing && line[pos-1] == '+';
+  string key = line.substr(0, (emptyIfMissing || append) ? pos-1 : pos);
   FileReader::trim(&key);
   string value = line.substr(pos+1);
+  if (append) {
+    value = get(key).str() + value;
+  }
   FileReader::trim(&value);
   if (value.find('%') == string::npos) {
     set(key, value);  // constant value

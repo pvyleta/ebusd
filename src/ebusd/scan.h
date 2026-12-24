@@ -1,6 +1,6 @@
 /*
  * ebusd - daemon for communication with eBUS heating systems.
- * Copyright (C) 2014-2024 John Baier <ebusd@ebusd.eu>
+ * Copyright (C) 2014-2026 John Baier <ebusd@ebusd.eu>
  *
  * This program is free software: you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -70,6 +70,11 @@ class ScanHelper : public Resolver {
    * @return the (optionally corrected) config path for retrieving configuration files from.
    */
   const string getConfigPath() const { return m_configPath; }
+
+  /**
+   * @return the config path when pointing to CDN, empty otherwise.
+   */
+  const string getConfigPathCDN() const { return m_configUriPrefix.empty() ? "" : m_configPath; }
 
   /**
    * Try to connect to the specified server.

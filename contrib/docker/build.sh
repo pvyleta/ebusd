@@ -18,7 +18,7 @@ else
 fi
 version=`cat ../../VERSION`
 source='../..'
-images='bullseye'
+images='trixie'
 tagprefix=docker.io/john30/ebusd
 extratag=
 
@@ -39,7 +39,7 @@ elif [[ "x$1" = "xrelease" ]]; then
 else
   namesuffix='.build'
   target=deb
-  images='bookworm bullseye buster'
+  images='trixie bookworm bullseye'
   if [[ -n "$LIMITIMG" ]]; then
     images=$(echo " $images " | sed -e "s#.* \($LIMITIMG\) .*#\1#")
     echo "limiting to image $images"
@@ -50,12 +50,18 @@ fi
 
 for image in $images; do
   output=$(echo "$outputFmt"|sed -e "s#%IMAGE%#$image#g")
+  if [[ "${image%%:*}" = "trixie" ]]; then
+    sslversion='3t64'
+  else
+    sslversion='1.1'
+  fi
   docker buildx build \
     --target $target \
     --progress plain \
     --platform $archs \
     -f Dockerfile${namesuffix} \
     --build-arg "BASE_IMAGE=debian:$image" \
+    --build-arg "SSL_VERSION=$sslversion" \
     --build-arg "EBUSD_VERSION=$version" \
     --build-arg "EBUSD_IMAGE=$image" \
     --build-arg "UPLOAD_URL=$UPLOAD_URL" \
