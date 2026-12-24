@@ -1,6 +1,6 @@
 /*
  * ebusd - daemon for communication with eBUS heating systems.
- * Copyright (C) 2023-2024 John Baier <ebusd@ebusd.eu>
+ * Copyright (C) 2023-2026 John Baier <ebusd@ebusd.eu>
  *
  * This program is free software: you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -49,6 +49,7 @@ typedef struct mqtt_client_config {
   bool ignoreInvalidParams;  //!< ignore invalid parameters during init
   const char* cafile;    //!< optional CA file for TLS
   const char* capath;    //!< optional CA path for TLS
+  bool caos;             //!< use OS certitificates for TLS
   const char* certfile;  //!< optional client certificate file for TLS
   const char* keyfile;   //!< optional client key file for TLS
   const char* keypass;   //!< optional client key file password for TLS

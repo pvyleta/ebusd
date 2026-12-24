@@ -1,6 +1,6 @@
 /*
  * ebusd - daemon for communication with eBUS heating systems.
- * Copyright (C) 2014-2024 John Baier <ebusd@ebusd.eu>
+ * Copyright (C) 2014-2026 John Baier <ebusd@ebusd.eu>
  *
  * This program is free software: you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -34,7 +34,7 @@ using std::cout;
 using std::endl;
 
 
-istream* FileReader::openFile(const string& filename, string* errorDescription, time_t* time) {
+istream* FileReader::openFile(const string& filename, string* errorDescription, time_t* time, bool *isLink) {
   struct stat st;
   if (stat(filename.c_str(), &st) != 0) {
     *errorDescription = filename;
@@ -53,6 +53,9 @@ istream* FileReader::openFile(const string& filename, string* errorDescription, 
   }
   if (time) {
     *time = st.st_mtime;
+  }
+  if (isLink) {
+    *isLink = lstat(filename.c_str(), &st) == 0 && S_ISLNK(st.st_mode);
   }
   return stream;
 }

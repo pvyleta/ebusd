@@ -1,6 +1,6 @@
 /*
  * ebusd - daemon for communication with eBUS heating systems.
- * Copyright (C) 2016-2024 John Baier <ebusd@ebusd.eu>
+ * Copyright (C) 2016-2026 John Baier <ebusd@ebusd.eu>
  *
  * This program is free software: you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -49,7 +49,8 @@ using std::dec;
 #define O_IGIN (O_VERS+1)
 #define O_CHGS (O_IGIN+1)
 #define O_CAFI (O_CHGS+1)
-#define O_CERT (O_CAFI+1)
+#define O_CAOS (O_CAFI+1)
+#define O_CERT (O_CAOS+1)
 #define O_KEYF (O_CERT+1)
 #define O_KEPA (O_KEYF+1)
 #define O_INSE (O_KEPA+1)
@@ -71,7 +72,8 @@ static const argDef g_mqtt_argDefs[] = {
   {"mqttretain",   O_RETA, nullptr,      0, "Retain all topics instead of only selected global ones"},
   {"mqttqos",      O_PQOS, "QOS",        0, "Set the QoS value for all topics (0-2) [0]"},
   {"mqttint",      O_INTF, "FILE",       0, "Read MQTT integration settings from FILE (no default)"},
-  {"mqttvar",      O_IVAR, "NAME=VALUE[,...]", 0, "Add variable(s) to the read MQTT integration settings"},
+  {"mqttvar",      O_IVAR, "NAME[+]=VALUE[,...]", 0, "Add variable(s) to the read MQTT integration settings "
+   "(append to already existing value with \"NAME+=VALUE\")"},
   {"mqttjson",     O_JSON, "short", af_optional,
    "Publish in JSON format instead of strings, optionally in short (value directly below field key)"},
   {"mqttverbose",  O_VERB, nullptr,      0, "Publish all available attributes"},
@@ -82,6 +84,7 @@ static const argDef g_mqtt_argDefs[] = {
   {"mqttchanges",  O_CHGS, nullptr,      0, "Whether to only publish changed messages instead of all received"},
 
   {"mqttca",       O_CAFI, "CA",         0, "Use CA file or dir (ending with '/') for MQTT TLS (no default)"},
+  {"mqttcaos",     O_CAOS, nullptr,      0, "Use OS CA certificate for MQTT TLS"},
   {"mqttcert",     O_CERT, "CERTFILE",   0, "Use CERTFILE for MQTT TLS client certificate (no default)"},
   {"mqttkey",      O_KEYF, "KEYFILE",    0, "Use KEYFILE for MQTT TLS client certificate (no default)"},
   {"mqttkeypass",  O_KEPA, "PASSWORD",   0, "Use PASSWORD for the encrypted KEYFILE (no default)"},
@@ -102,6 +105,7 @@ static mqtt_client_config_t g_opt = {
   .ignoreInvalidParams = false,
   .cafile = nullptr,
   .capath = nullptr,
+  .caos = false,
   .certfile = nullptr,
   .keyfile = nullptr,
   .keypass = nullptr,
@@ -294,6 +298,10 @@ static int mqtt_parse_opt(int key, char *arg, const argParseOpt *parseOpt, void 
     }
     break;
 
+  case O_CAOS:  // --mqttcaos
+    g_opt.caos = true;
+    break;
+
   case O_CERT:  // --mqttcert=CERTFILE
     if (arg == nullptr || arg[0] == 0) {
       argParseError(parseOpt, "invalid mqttcert");
@@ -368,7 +376,8 @@ string removeTrailingNonTopicPart(const string& str) {
 }
 
 MqttHandler::MqttHandler(UserInfo* userInfo, BusHandler* busHandler, MessageMap* messages)
-  : DataSink(userInfo, "mqtt"), DataSource(busHandler), WaitThread(), m_messages(messages), m_connected(false),
+  : DataSink(userInfo, "mqtt", g_onlyChanges), DataSource(busHandler), WaitThread(),
+    m_messages(messages), m_connected(false),
     m_lastUpdateCheckResult("."), m_lastScanStatus(SCAN_STATUS_NONE) {
   m_definitionsSince = 0;
   m_client = nullptr;
@@ -470,6 +479,9 @@ MqttHandler::MqttHandler(UserInfo* userInfo, BusHandler* busHandler, MessageMap*
         }
       }
     }
+  }
+  if (!m_typeSwitches.empty()) {
+    splitFields(m_replacers["type_switch-names"], &m_typeSwitchNames);
   }
   m_hasDefinitionTopic = !m_replacers.get("definition-topic", true, false).empty();
   m_hasDefinitionFieldsPayload = m_replacers.uses("fields_payload");
@@ -696,7 +708,7 @@ void splitFields(const string& str, vector<string>* row) {
 }
 
 void MqttHandler::run() {
-  time_t lastTaskRun, now, start, lastSignal = 0, lastUpdates = 0;
+  time_t lastTaskRun, now, start, lastSignal = 0;
   bool signal = false;
   bool globalHasName = m_globalTopic.has("name");
   string signalTopic = m_globalTopic.get("", "signal");
@@ -706,7 +718,6 @@ void MqttHandler::run() {
   unsigned int filterSeen = 0;
   string filterCircuit, filterNonCircuit, filterName, filterNonName, filterField, filterNonField,
       filterLevel, filterDirection;
-  vector<string> typeSwitchNames;
   if (m_hasDefinitionTopic) {
     result_t result = RESULT_OK;
     filterPriority = parseInt(m_replacers["filter-priority"].c_str(), 10, 0, 9, &result);
@@ -733,9 +744,6 @@ void MqttHandler::run() {
     FileReader::tolower(&filterLevel);
     filterDirection = m_replacers["filter-direction"];
     FileReader::tolower(&filterDirection);
-    if (!m_typeSwitches.empty()) {
-      splitFields(m_replacers["type_switch-names"], &typeSwitchNames);
-    }
   }
   time(&now);
   start = lastTaskRun = now;
@@ -791,13 +799,17 @@ void MqttHandler::run() {
         bool includeActiveWrite = FileReader::matches("w", filterDirection, true, true);
         for (const auto& message : messages) {
           bool checkPollAdjust = false;
+          bool isWrite = message->isWrite();
+          bool isPassive = message->isPassive();
+          // at least treat as passive read if write direction is excluded
+          bool treatAsPassiveRead = !includeActiveWrite && isWrite;
           if (filterSeen > 0) {
             if (message->getLastUpdateTime() == 0) {
-              if (message->isPassive()) {
+              if (isPassive || treatAsPassiveRead) {
                 // only wait for data on passive messages
                 continue;  // no data ever
               }
-              if (!message->isWrite()) {
+              if (!isWrite) {
                 // only wait for data on read messages or set their poll prio
                 if (filterSeen > 1 && (!message->getPollPriority() || message->getPollPriority() > filterSeen)
                   && (filterPriority == 0 || filterSeen <= filterPriority)
@@ -817,7 +829,8 @@ void MqttHandler::run() {
             }
             message->setDataHandlerState(1, true);
           } else if (message->getCreateTime() <= m_definitionsSince  // only newer defined
-          && (!message->isConditional() || message->getAvailableSinceTime() <= m_definitionsSince)) {  // unless conditional
+          && (!message->isConditional()  // unless conditional
+            || message->getAvailableSinceTime() <= m_definitionsSince)) {
             continue;
           }
           if (!FileReader::matches(message->getCircuit(), filterCircuit, true, true)
@@ -827,7 +840,7 @@ void MqttHandler::run() {
           || !FileReader::matches(message->getLevel(), filterLevel, true, true)) {
             continue;
           }
-          const string direction = directionNames[(message->isWrite() ? 2 : 0) + (message->isPassive() ? 1 : 0)];
+          const string direction = treatAsPassiveRead ? "uw" : directionNames[(isWrite ? 2 : 0) + (isPassive ? 1 : 0)];
           if (!FileReader::matches(direction, filterDirection, true, true)) {
             continue;
           }
@@ -841,9 +854,9 @@ void MqttHandler::run() {
             continue;
           }
           if (includeActiveWrite) {
-            if (message->isWrite()) {
+            if (isWrite) {
               bool skipMultiFieldWrite = (!m_hasDefinitionFieldsPayload || m_publishByField)
-              && !message->isPassive() && message->getFieldCount() > 1;
+              && !isPassive && message->getFieldCount() > 1;
               if (skipMultiFieldWrite) {
                 // multi-field message is not writable when publishing by field or combining
                 // multiple fields in one definition, so skip it
@@ -864,16 +877,7 @@ void MqttHandler::run() {
             }
           }
           StringReplacers msgValues = m_replacers;  // need a copy here as the contents are manipulated
-          msgValues.set("circuit", message->getCircuit());
-          msgValues.set("name", message->getName());
-          msgValues.set("priority", static_cast<int>(message->getPollPriority()));
-          msgValues.set("level", message->getLevel());
-          msgValues.set("direction", direction);
-          msgValues.set("messagecomment", message->getAttribute("comment"));
-          msgValues.reduce(true);
-          string str = msgValues.get("direction_map-"+direction, false, false);
-          msgValues.set("direction_map", str);
-          msgValues.reduce(true);
+          prepareDefinition(message, direction, &msgValues);
           ostringstream fields;
           size_t fieldCount = message->getFieldCount();
           for (size_t index = 0; index < fieldCount; index++) {
@@ -889,132 +893,10 @@ void MqttHandler::run() {
             || (!filterNonField.empty() && FileReader::matches(fieldName, filterNonField, true, true))) {
               continue;
             }
-            const DataType* dataType = field->getDataType();
-            string typeStr;
-            if (dataType->isNumeric()) {
-              if (field->isList()) {
-                typeStr = "list";
-              } else {
-                typeStr = "number";
-              }
-            } else if (dataType->hasFlag(DAT)) {
-              auto dt = dynamic_cast<const DateTimeDataType*>(dataType);
-              if (dt->hasDate()) {
-                typeStr = dt->hasDate() ? "datetime" : "date";
-              } else {
-                typeStr = "time";
-              }
-            } else {
-              typeStr = "string";
-            }
-            ostr.str("");
-            ostr << "type_map-" << direction << "-" << typeStr;
-            str = msgValues.get(ostr.str(), false, false);
-            if (str.empty()) {
-              ostr.str("");
-              ostr << "type_map-" << typeStr;
-              str = msgValues.get(ostr.str(), false, false);
-            }
-            if (str.empty()) {
+            StringReplacers values;
+            if (!prepareDefinition(direction, msgValues, fieldCount, index, fieldName, field, &values)) {
               continue;
             }
-            StringReplacers values = msgValues;  // need a copy here as the contents are manipulated
-            values.set("index", static_cast<signed>(index));
-            values.set("field", fieldName);
-            values.set("fieldname", field->getName(-1));
-            values.set("type", typeStr);
-            values.set("type_map", str);
-            values.set("basetype", dataType->getId());
-            values.set("comment", field->getAttribute("comment"));
-            values.set("unit", field->getAttribute("unit"));
-            if (dataType->isNumeric() && !dataType->hasFlag(EXP)) {
-              auto dt = dynamic_cast<const NumberDataType*>(dataType);
-              ostr.str("");
-              if (dt->getMinMax(false, g_publishFormat, &ostr) == RESULT_OK) {
-                values.set("min", ostr.str());
-                ostr.str("");
-              }
-              if (dt->getMinMax(true, g_publishFormat, &ostr) == RESULT_OK) {
-                values.set("max", ostr.str());
-                ostr.str("");
-              }
-              if (dt->getStep(g_publishFormat, &ostr) != RESULT_OK) {
-                // fallback method, when smallest number didn't work
-                int divisor = dt->getDivisor();
-                float step = 1.0f;
-                if (divisor > 1) {
-                  step /= static_cast<float>(divisor);
-                } else if (divisor < 0) {
-                  step *= static_cast<float>(-divisor);
-                }
-                ostr << static_cast<float>(step);
-              }
-              values.set("step", ostr.str());
-            }
-            if (dataType->isNumeric() && field->isList() && !values["field_values-entry"].empty()) {
-              auto vl = (dynamic_cast<const ValueListDataField*>(field))->getList();
-              string entryFormat = values["field_values-entry"];
-              string::size_type pos = -1;
-              while ((pos = entryFormat.find('$', pos+1)) != string::npos) {
-                if (entryFormat.substr(pos+1, 4) == "text" || entryFormat.substr(pos+1, 5) == "value") {
-                  entryFormat.replace(pos, 1, "%");
-                }
-              }
-              entryFormat.replace(0, 0, "entry = ");
-              string result = values["field_values-prefix"];
-              bool first = true;
-              for (const auto& it : vl) {
-                StringReplacers entry;
-                entry.parseLine(entryFormat);
-                entry.set("value", it.first);
-                entry.set("text", it.second);
-                entry.reduce();
-                if (first) {
-                  first = false;
-                } else {
-                  result += values["field_values-separator"];
-                }
-                result += entry.get("entry", false, false);
-              }
-              result += values["field_values-suffix"];
-              values.set("field_values", result);
-            }
-            if (!m_typeSwitches.empty()) {
-              values.reduce(true);
-              str = values.get("type_switch-by", false, false);
-              string typeSwitch;
-              for (int i = 0; i < 2; i++) {
-                ostr.str("");
-                if (i == 0) {
-                  ostr << direction << '-';
-                }
-                ostr << typeStr;
-                const string key = ostr.str();
-                for (auto const &check : m_typeSwitches[key]) {
-                  if (FileReader::matches(str, check.second, true, true)) {
-                    typeSwitch = check.first;
-                    i = 2;  // early exit
-                    break;
-                  }
-                }
-              }
-              values.set("type_switch", typeSwitch);
-              if (!typeSwitchNames.empty()) {
-                vector<string> strs;
-                splitFields(typeSwitch, &strs);
-                for (size_t pos = 0; pos < typeSwitchNames.size(); pos++) {
-                  values.set(typeSwitchNames[pos], pos < strs.size() ? strs[pos] : "");
-                }
-              }
-            }
-            values.reduce(true);
-            string typePartSuffix = values["type_part-by"];
-            if (typePartSuffix.empty()) {
-              typePartSuffix = typeStr;
-            }
-            str = values.get("type_part-" + typePartSuffix, false, false);
-            values.set("type_part", str);
-            values.reduce();
             if (m_hasDefinitionFieldsPayload) {
               string value = values["field_payload"];
               if (!value.empty()) {
@@ -1072,8 +954,8 @@ void MqttHandler::run() {
           const vector<Message*>* messages = m_messages->getByKey(it->first);
           if (messages) {
             for (const auto& message : *messages) {
-              if (message->getLastChangeTime() > 0 && message->isAvailable()
-              && (!g_onlyChanges || message->getLastChangeTime() > lastUpdates)) {
+              time_t changeTime = message->getLastChangeTime();
+              if (changeTime > 0 && message->isAvailable()) {
                 updates.str("");
                 updates.clear();
                 updates << dec;
@@ -1083,7 +965,6 @@ void MqttHandler::run() {
           }
           it = m_updatedMessages.erase(it);
         }
-        time(&lastUpdates);
       } else {
         m_updatedMessages.clear();
       }
@@ -1098,6 +979,155 @@ void MqttHandler::run() {
     publishTopic(m_globalTopic.get("", "scan"), "", true);  // clear retain of scan status
   }
 }
+
+void MqttHandler::prepareDefinition(const Message* message, const string& direction, StringReplacers* msgValues) const {
+  msgValues->set("circuit", message->getCircuit());
+  msgValues->set("name", message->getName());
+  msgValues->set("priority", static_cast<int>(message->getPollPriority()));
+  msgValues->set("level", message->getLevel());
+  msgValues->set("direction", direction);
+  msgValues->set("messagecomment", message->getAttribute("comment"));
+  msgValues->reduce(true);
+  string str = msgValues->get("direction_map-"+direction, false, false);
+  msgValues->set("direction_map", str);
+  msgValues->reduce(true);
+}
+
+bool MqttHandler::prepareDefinition(const string& direction, const StringReplacers& msgValues, size_t fieldCount, size_t index, const string& fieldName, const SingleDataField* field, StringReplacers* values) const {
+  const DataType* dataType = field->getDataType();
+  string typeStr;
+  if (dataType->isNumeric()) {
+    if (field->isList()) {
+      typeStr = "list";
+    } else {
+      typeStr = "number";
+    }
+  } else if (dataType->hasFlag(DAT)) {
+    auto dt = dynamic_cast<const DateTimeDataType*>(dataType);
+    if (dt->hasDate()) {
+      typeStr = dt->hasTime() ? "datetime" : "date";
+    } else {
+      typeStr = "time";
+    }
+  } else {
+    typeStr = "string";
+  }
+  ostringstream ostr;
+  ostr << "type_map-" << direction << "-" << typeStr;
+  string str = msgValues.get(ostr.str(), false, false);
+  if (str.empty()) {
+    ostr.str("");
+    ostr << "type_map-" << typeStr;
+    str = msgValues.get(ostr.str(), false, false);
+  }
+  if (str.empty()) {
+    return false;
+  }
+  *values = msgValues;  // need a copy here as the contents are manipulated
+  values->set("index", static_cast<signed>(index));
+  values->set("field", fieldName);
+  string fieldNameNonUnique = field->getName(-1);
+  values->set("fieldname", fieldNameNonUnique);
+  values->set("fieldnamemult", fieldCount == 1 ? "" : fieldNameNonUnique);
+  values->set("type", typeStr);
+  values->set("type_map", str);
+  values->set("basetype", dataType->getId());
+  values->set("comment", field->getAttribute("comment"));
+  values->set("unit", field->getAttribute("unit"));
+  if (dataType->isNumeric() && !dataType->hasFlag(EXP)) {
+    auto dt = dynamic_cast<const NumberDataType*>(dataType);
+    ostr.str("");
+    if (dt->getMinMax(false, g_publishFormat, &ostr) == RESULT_OK) {
+      values->set("min", ostr.str());
+      ostr.str("");
+    }
+    if (dt->getMinMax(true, g_publishFormat, &ostr) == RESULT_OK) {
+      values->set("max", ostr.str());
+      ostr.str("");
+    }
+    if (dt->getStep(g_publishFormat, &ostr) != RESULT_OK) {
+      // fallback method, when smallest number didn't work
+      int divisor = dt->getDivisor();
+      float step = 1.0f;
+      if (divisor > 1) {
+        step /= static_cast<float>(divisor);
+      } else if (divisor < 0) {
+        step *= static_cast<float>(-divisor);
+      }
+      ostr << static_cast<float>(step);
+    }
+    values->set("step", ostr.str());
+  }
+  if (dataType->isNumeric() && field->isList() && !(*values)["field_values-entry"].empty()) {
+    auto vl = (dynamic_cast<const ValueListDataField*>(field))->getList();
+    string entryFormat = (*values)["field_values-entry"];
+    string::size_type pos = -1;
+    while ((pos = entryFormat.find('$', pos+1)) != string::npos) {
+      if (entryFormat.substr(pos+1, 4) == "text" || entryFormat.substr(pos+1, 5) == "value") {
+        entryFormat.replace(pos, 1, "%");
+      }
+    }
+    entryFormat.replace(0, 0, "entry = ");
+    string result = (*values)["field_values-prefix"];
+    bool first = true;
+    for (const auto& it : vl) {
+      StringReplacers entry;
+      entry.parseLine(entryFormat);
+      entry.set("value", it.first);
+      entry.set("text", it.second);
+      entry.reduce();
+      if (first) {
+        first = false;
+      } else {
+        result += (*values)["field_values-separator"];
+      }
+      result += entry.get("entry", false, false);
+    }
+    result += (*values)["field_values-suffix"];
+    values->set("field_values", result);
+  }
+  if (!m_typeSwitches.empty()) {
+    values->reduce(true);
+    str = values->get("type_switch-by", false, false);
+    string typeSwitch;
+    for (int i = 0; i < 2; i++) {
+      ostr.str("");
+      if (i == 0) {
+        ostr << direction << '-';
+      }
+      ostr << typeStr;
+      const string key = ostr.str();
+      auto const tsIt = m_typeSwitches.find(key);
+      if (tsIt != m_typeSwitches.cend()) {
+        for (auto const &check : tsIt->second) {
+          if (FileReader::matches(str, check.second, true, true)) {
+            typeSwitch = check.first;
+            i = 2;  // early exit
+            break;
+          }
+        }
+      }
+    }
+    values->set("type_switch", typeSwitch);
+    if (!m_typeSwitchNames.empty()) {
+      vector<string> strs;
+      splitFields(typeSwitch, &strs);
+      for (size_t pos = 0; pos < m_typeSwitchNames.size(); pos++) {
+        values->set(m_typeSwitchNames[pos], pos < strs.size() ? strs[pos] : "");
+      }
+    }
+  }
+  values->reduce(true);
+  string typePartSuffix = (*values)["type_part-by"];
+  if (typePartSuffix.empty()) {
+    typePartSuffix = typeStr;
+  }
+  str = values->get("type_part-" + typePartSuffix, false, false);
+  values->set("type_part", str);
+  values->reduce();
+  return true;
+}
+
 
 void MqttHandler::publishDefinition(StringReplacers values, const string& prefix, const string& topic,
                                     const string& circuit, const string& name, const string& fallbackPrefix) {
@@ -1178,7 +1208,7 @@ void MqttHandler::publishMessage(const Message* message, ostringstream* updates,
     } else if (m_staticTopic) {
       *updates << message->getCircuit() << UI_FIELD_SEPARATOR << message->getName() << UI_FIELD_SEPARATOR;
     }
-    result_t result = message->decodeLastData(false, nullptr, -1, outputFormat, updates);
+    result_t result = message->decodeLastData(pt_any, false, nullptr, -1, outputFormat, updates);
     if (result == RESULT_EMPTY) {
       publishEmptyTopic(getTopic(message));  // alternatively: , json ? "null" : "");
       return;
@@ -1206,7 +1236,7 @@ void MqttHandler::publishMessage(const Message* message, ostringstream* updates,
       publishEmptyTopic(getTopic(message, "", name));  // alternatively: , json ? "null" : "");
       continue;
     }
-    result_t result = message->decodeLastData(false, nullptr, index, outputFormat, updates);
+    result_t result = message->decodeLastData(pt_any, false, nullptr, index, outputFormat, updates);
     if (result != RESULT_OK) {
       logOtherError("mqtt", "decode %s %s %s: %s", message->getCircuit().c_str(), message->getName().c_str(),
           name.c_str(), getResultCode(result));

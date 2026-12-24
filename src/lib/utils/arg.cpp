@@ -1,6 +1,6 @@
 /*
  * ebusd - daemon for communication with eBUS heating systems.
- * Copyright (C) 2023-2024 John Baier <ebusd@ebusd.eu>
+ * Copyright (C) 2023-2026 John Baier <ebusd@ebusd.eu>
  *
  * This program is free software: you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -223,6 +223,7 @@ int argParse(const argParseOpt *parseOpt, int argc, char **argv, void* userArg) 
   }
   free(longOpts);
   free(shortChars);
+  free(shortIndexes);
   free(shortOpts);
   return ret;
 }
@@ -396,6 +397,32 @@ void argHelp(const char* name, const argParseOpt *parseOpt) {
     wrap(parseOpt->suffix, 0, 0);
   }
   fflush(stdout);
+}
+
+const argDef* argFindIn(const argDef *argDefs, const char* name) {
+  for (const argDef *arg = argDefs; arg && arg->help; arg++) {
+    if (arg->name && strcmp(name, arg->name) == 0) {  // long option
+      return arg;
+    }
+    if (name[2] == 0 && arg->key >= '?' && name[0] == arg->key) {  // short option
+      return arg;
+    }
+  }
+  return nullptr;
+}
+
+const argDef* argFind(const argParseOpt *parseOpt, const char* name) {
+  const argDef* found = argFindIn(parseOpt->argDefs, name);
+  if (found) {
+    return found;
+  }
+  for (const argParseChildOpt *child = parseOpt->childOpts; child && child->argDefs; child++) {
+    found = argFindIn(child->argDefs, name);
+    if (found) {
+      return found;
+    }
+  }
+  return nullptr;
 }
 
 }  // namespace ebusd

@@ -24,15 +24,16 @@ The main features of the daemon are:
    * TCP
    * UDP
    * enhanced ebusd protocol allowing arbitration to be done directly by the hardware, e.g. for recent
-     * [eBUS Adapter Shield](https://adapter.ebusd.eu/v5/),
+     * [eBUS Adapter Shields C6](https://adapter.ebusd.eu/v5-c6/), [Stick](https://adapter.ebusd.eu/v5-c6/stick.en.html), and [v5](https://adapter.ebusd.eu/v5/),
      * [adapter v3.1](https://adapter.ebusd.eu/v31)/[v3.0](https://adapter.ebusd.eu/v3), or
      * [ebusd-esp firmware](https://github.com/john30/ebusd-esp/)
-  * actively send messages to and receive answers from the eBUS
+ * auto-discover device connection via mDNS
+ * actively send messages to and receive answers from the eBUS
  * passively listen to messages sent on the eBUS
  * answer to messages received from the eBUS
  * regularly poll for messages
  * cache all messages
- * scan for bus participants and automatically pick matching message definition files from config web service at ebusd.eu (or alternatively local files)
+ * scan for bus participants and automatically pick matching message definition files from config CDN at [ebus.github.io](https://ebus.github.io/) or from local files
  * parse messages to human readable values and vice versa via message definition files
  * automatically check for updates of daemon and message definition files
  * pick preferred language for translatable message definition parts
@@ -41,7 +42,7 @@ The main features of the daemon are:
  * log messages and problems to a log file
  * capture messages or sent/received bytes to a log file as text
  * dump received bytes to binary files for later playback/analysis
- * listen for [command line client](https://github.com/john30/ebusd/wiki/3.1.-TCP-client-commands) connections on a dedicated TCP port
+ * listen for [command line client](https://github.com/john30/ebusd/wiki/3.1.-TCP-client-commands) connections on a dedicated TCP port, e.g. by using netcat or the [wrapper ebusctl script](https://github.com/john30/ebusd/blob/master/contrib/scripts/ebusctl)
  * provide a rudimentary HTML interface
  * format messages and data in [JSON on dedicated HTTP port](https://github.com/john30/ebusd/wiki/3.2.-HTTP-client)
  * publish received data to [MQTT topics](https://github.com/john30/ebusd/wiki/3.3.-MQTT-client) and vice versa (if authorized)
@@ -55,9 +56,7 @@ Installation
 ------------
 
 Either pick the [latest release package](https://github.com/john30/ebusd/releases/latest) suitable for your system,
-use the Debian repository as [described here](https://github.com/john30/ebusd-debian/blob/master/README.md),
-use `makepkg` for [Archlinux](https://github.com/john30/ebusd/tree/master/contrib/archlinux)
-or pick the [package from the Alpine Linux repository](https://pkgs.alpinelinux.org/package/edge/community/x86/ebusd),
+use `makepkg` for [Archlinux](https://github.com/john30/ebusd/tree/master/contrib/archlinux),
 build it yourself, or use a docker image (see below).
 
 Building ebusd from the source requires the following packages and/or features:
@@ -89,8 +88,8 @@ Configuration
 -------------
 
 The most important part of each ebusd installation is the message configuration.
-Starting with version 3.2, **ebusd by default uses the config web service at ebusd.eu to retrieve
-the latest configuration files** that are reflected by the configuration repository (follow the "latest" symlink there):
+Starting with version 3.2, **ebusd by default uses the config web service to retrieve
+the latest configuration files** that are reflected by the configuration repository:
 > https://github.com/john30/ebusd-configuration
 
 

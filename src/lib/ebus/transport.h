@@ -1,6 +1,6 @@
 /*
  * ebusd - daemon for communication with eBUS heating systems.
- * Copyright (C) 2023-2024 John Baier <ebusd@ebusd.eu>
+ * Copyright (C) 2023-2026 John Baier <ebusd@ebusd.eu>
  *
  * This program is free software: you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -300,7 +300,7 @@ class NetworkTransport : public FileTransport {
    */
   ~NetworkTransport() override {
     if (m_hostOrIp) {
-      free((void*)m_hostOrIp);
+      free(const_cast<char*>(m_hostOrIp));
       m_hostOrIp = nullptr;
     }
   }
